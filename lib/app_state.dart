@@ -413,7 +413,7 @@ class AppState extends ChangeNotifier {
         ApiException(status: 404) => 'Bạn không gửi ảnh vào kênh này được nữa.',
         ApiException(status: 413) => 'Ảnh nặng quá. Tối đa 10 MB mỗi ảnh, 25 MB mỗi lần gửi.',
         ApiException(status: 415) => 'Chỉ gửi được ảnh JPG, PNG, GIF, WebP hoặc HEIC.',
-        ApiException(status: 429) => 'Bạn gửi hơi nhanh. Hãy đợi một phút rồi thử lại.',
+        ApiException(status: 429) => 'Bạn gửi hơi nhanh. Hãy đợi ít phút rồi thử lại.',
         _ => 'Chưa gửi được. Hãy thử lại.',
       };
     }
