@@ -5,6 +5,7 @@
 /// Đổi quy tắc thì sửa ở đây trước, rồi mới sửa code. Tên test là quy tắc.
 library;
 
+import 'dart:convert';
 import 'dart:math';
 import 'dart:ui' as ui;
 
@@ -180,6 +181,7 @@ void _rules(Size size) {
     int newest = 1,
     int unread = 1,
     bool played = true,
+    Word? word,
   }) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = size;
@@ -204,6 +206,7 @@ void _rules(Size size) {
             onCorner: () => settingsOpened++,
             onActivity: activities.add,
             busy: busy,
+            word: word,
             batterySaver: batterySaver,
           ),
         ),
@@ -862,6 +865,14 @@ void _rules(Size size) {
 
   // Đói
 
+  /// Mở tủ, kéo bát hạt vào mà không thả tay.
+  Future<TestGesture> feed(WidgetTester tester) async {
+    await tester.tapAt(layout.doorArea(open: false).center);
+    await run(tester, 0.6);
+    expect(lifeOf(tester).cupboard, isTrue);
+    return drag(tester, bowl(Dish.food), layout.cupboardArea.center);
+  }
+
   testWidgets('8 giờ, 12 giờ, 18 giờ: mèo tới bát hạt xin ăn', (tester) async {
     for (final (hour, meal) in [(8, 'sáng'), (12, 'trưa'), (18, 'tối')]) {
       start = DateTime(2026, 12, 30, hour - 1, 59, 40);
@@ -899,13 +910,130 @@ void _rules(Size size) {
     }
   });
 
-  /// Mở tủ, kéo bát hạt vào mà không thả tay.
-  Future<TestGesture> feed(WidgetTester tester) async {
-    await tester.tapAt(layout.doorArea(open: false).center);
-    await run(tester, 0.6);
-    expect(lifeOf(tester).cupboard, isTrue);
-    return drag(tester, bowl(Dish.food), layout.cupboardArea.center);
-  }
+  testWidgets('vừa đói vừa khát: mèo xin một lần cho cả hai, chỉ gọi đúng món đang xin', (
+    tester,
+  ) async {
+    for (final ignore in [false, true]) {
+      // Mở app lúc 8 giờ 10: tới bữa sáng, mà bát nước cũng cạn rồi.
+      start = DateTime(2026, 12, 30, 8, 10);
+      zero = null;
+      await tester.pumpWidget(const SizedBox());
+      await const FlutterSecureStorage().write(
+        key: 'cat_life',
+        value: jsonEncode({
+          'filled': DateTime(2026, 12, 30, 7).millisecondsSinceEpoch,
+          'food': 0,
+          'eaten': '2026-12-29 18',
+        }),
+      );
+      await open(tester);
+      await run(tester, 8);
+      final life = lifeOf(tester);
+      expect(says('Tôi vừa đói vừa khát'), findsOneWidget);
+      expect(life.bagCall, greaterThan(0.9));
+      expect(life.tapCall, lessThan(0.1), reason: 'đang xin ăn thì vòi nước không gọi');
+
+      if (!ignore) await tester.tap(putOff);
+      await run(tester, ignore ? 18 : 6);
+      expect((life.cat.isHome, life.longs), (true, true));
+      for (var i = 0; i < 140; i++) {
+        await tester.pump(const Duration(seconds: 10));
+        expect(putOff, findsNothing, reason: 'để yên cho người dùng một lúc');
+      }
+    }
+  });
+
+  testWidgets('vừa mở app, chưa chạm gì, nhấn Esc cũng là để sau', (tester) async {
+    start = DateTime(2026, 12, 30, 7, 59, 58);
+    await open(tester);
+    await run(tester, 8);
+    expect(putOff, findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(says('tôi đợi được'), findsOneWidget);
+  });
+
+  testWidgets('xin nước thì chỉ vòi nước gọi, tủ hạt không gọi', (tester) async {
+    await open(tester);
+    final life = lifeOf(tester)
+      ..hungry = true
+      ..thirsty = true;
+    life.water.full = 0;
+    life.say('Hết nước mất rồi…', secs: 9, about: Dish.water);
+    await run(tester, 2);
+    expect(life.tapCall, greaterThan(0.9));
+    expect(life.bagCall, lessThan(0.1));
+  });
+
+  // Lời nhắn của app
+
+  testWidgets('lời nhắn của app: mèo giữ tới khi xong, chơi hay đọc tin xong lại nói', (
+    tester,
+  ) async {
+    var yes = 0, later = 0;
+    final word = Word(
+      'Bạn chưa chọn kênh nào',
+      yes: 'Chọn kênh',
+      onYes: () => yes++,
+      onLater: () => later++,
+    );
+    await open(tester, word: word);
+    await wait(tester, 60);
+    expect(says('chưa chọn kênh'), findsOneWidget);
+    final words = tester.getRect(says('chưa chọn kênh')).expandToInclude(tester.getRect(putOff));
+    expect((Offset.zero & size).expandToInclude(words), Offset.zero & size);
+    for (final thing in [
+      theApple(),
+      for (final a in Activity.values) find.bySemanticsLabel('Gửi ảnh ${a.label.toLowerCase()}'),
+    ]) {
+      expect(words.contains(tester.getCenter(thing)), isFalse, reason: 'không che đồ trong phòng');
+    }
+
+    await tester.tapAt(tester.getCenter(theCat()));
+    await run(tester, 3);
+    expect(says('chưa chọn kênh'), findsNothing, reason: 'đang chơi thì thôi');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await run(tester, 6);
+    expect(says('chưa chọn kênh'), findsOneWidget);
+
+    await tester.tap(find.text('Chọn kênh'));
+    await run(tester, 4);
+    expect((yes, later), (1, 0));
+    expect(says('chưa chọn kênh'), findsOneWidget, reason: 'chưa chọn thì vẫn nhắc');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    expect((yes, later), (1, 1), reason: 'Esc là để sau');
+
+    await open(tester);
+    await run(tester, 4);
+    expect(says('chưa chọn kênh'), findsNothing);
+    await wait(tester, 60);
+    expect(lifeOf(tester).settled, isTrue);
+  });
+
+  testWidgets('có lời nhắn của app thì tới bữa mèo vẫn xin ăn, rồi nói lại', (tester) async {
+    start = DateTime(2026, 12, 30, 7, 59, 40);
+    await open(tester, word: const Word('Mất kết nối rồi'));
+    await run(tester, 10);
+    expect(says('Mất kết nối'), findsOneWidget);
+    expect(putOff, findsNothing, reason: 'không có gì để trả lời');
+    await run(tester, 18);
+    expect(says('Tôi đói'), findsOneWidget);
+    await tester.tap(putOff);
+    await run(tester, 8);
+    expect(says('Mất kết nối'), findsOneWidget);
+  });
+
+  testWidgets('chọn đồ trong phòng bằng phím Enter được như phím cách', (tester) async {
+    await open(tester);
+    for (final intent in const [ActivateIntent(), ButtonActivateIntent()]) {
+      final spot = find.descendant(
+        of: find.bySemanticsLabel('Gửi ảnh tập luyện'),
+        matching: find.byType(DecoratedBox),
+      );
+      Actions.invoke(tester.element(spot.first), intent);
+    }
+    expect(activities, [Activity.training, Activity.training]);
+  });
 
   testWidgets('tủ còn đóng thì kéo bát hạt vào không có hạt, mèo nhắc mở tủ', (tester) async {
     await open(tester);
@@ -1079,7 +1207,7 @@ void _rules(Size size) {
       await arrive(tester);
       life.say(
         'Hết nước mất rồi… Kéo bát tới vòi giúp tôi, rồi bạn cũng uống một ly nhé!',
-        asks: true,
+        about: Dish.water,
       );
       await run(tester, 0.3);
       final words = tester.getRect(says('Hết nước')).expandToInclude(tester.getRect(putOff));

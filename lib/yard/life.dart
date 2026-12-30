@@ -9,13 +9,33 @@ import 'cat.dart';
 import 'layout.dart';
 import 'rig.dart';
 
-/// What the cat says. When it [asks] for something, the user can put it off.
-class Bubble {
-  Bubble(this.text, this._left, {this.asks = false});
+/// Something the app has to tell. The cat says it whenever it has nothing else to
+/// say at home, for as long as it holds.
+class Word {
+  const Word(this.text, {this.yes, this.onYes, this.onLater});
 
   final String text;
-  final bool asks;
+
+  /// What the button says that does something about it.
+  final String? yes;
+  final VoidCallback? onYes, onLater;
+}
+
+/// What the cat says.
+class Bubble {
+  Bubble(this.text, this._left, {this.about, this.word});
+
+  final String text;
+
+  /// The bowl it asks the user to fill.
+  final Dish? about;
+  final Word? word;
   double _left;
+
+  bool get asks => about != null;
+
+  /// Whether the user can put it off.
+  bool get canWait => asks || word?.onLater != null;
 }
 
 /// An apple on its way from the cat's paws to the plate.
@@ -122,6 +142,7 @@ class CatLife {
   double wobble = 0, hearts = 0;
 
   Bubble? bubble;
+  Word? _word;
   final apples = <Apple>[];
 
   /// How many notices are unread, as the apple on the plate says. Once all are
@@ -153,6 +174,7 @@ class CatLife {
       apples.isEmpty &&
       _later.isEmpty &&
       _plan == null &&
+      !_hasWord &&
       water.rests &&
       food.rests &&
       wobble <= 0 &&
@@ -224,10 +246,21 @@ class CatLife {
 
   // Telling
 
-  void say(String text, {double secs = 4.5, bool asks = false}) {
-    bubble = Bubble(text, secs, asks: asks);
+  void say(String text, {double secs = 4.5, Dish? about}) {
+    bubble = Bubble(text, secs, about: about);
     onStir?.call();
   }
+
+  /// Has the cat say [word] from now on, or no longer.
+  void tell(Word? word) {
+    if (word?.text == _word?.text) return;
+    _word = word;
+    if (bubble?.word != null) bubble = null;
+    onStir?.call();
+  }
+
+  /// About to say what the app has to tell.
+  bool get _hasWord => _word != null && bubble == null && _plan == null && cat.isHome;
 
   void _after(double secs, VoidCallback then) {
     _later.add((_clock + secs, then));
@@ -273,17 +306,42 @@ class CatLife {
     onStir?.call();
   }
 
-  void _ask(String text) {
-    say(text, secs: 14, asks: true);
-    _next(14, _goHome);
+  void _ask(String text, Dish about) {
+    say(text, secs: 14, about: about);
+    _next(14, () {
+      _letBe();
+      _goHome();
+    });
   }
 
   /// Not now. The cat stays hungry or thirsty, but does not insist.
   void putOff() {
-    if (bubble?.asks != true) return;
+    final said = bubble;
+    if (said == null || !said.canWait) return;
+    if (said.word case final word?) {
+      word.onLater!();
+      return say('Vâng, để sau nhé.', secs: 2.2);
+    }
+    _letBe();
     cat.act = Act.none;
     say('Vâng… tôi đợi được.', secs: 2.2);
     _next(1.8, _goHome);
+  }
+
+  /// Does something about what the app had to tell.
+  void agree() {
+    final word = bubble?.word;
+    if (word == null) return;
+    say('Vâng ạ!', secs: 1.6);
+    word.onYes?.call();
+  }
+
+  /// Whoever has no time for one need has none for the other either.
+  void _letBe() {
+    final now = _now();
+    if (hungry) _askedMeal = _meal(now).$1;
+    if (water.full <= 0.05) _askedWater = now;
+    _save();
   }
 
   // Hunger and thirst
@@ -293,6 +351,7 @@ class CatLife {
     final now = _now();
     final (meal, name) = _meal(now);
     if (meal != _eaten) hungry = true;
+    if (water.full <= 0.05 && water.rests) thirsty = true;
     if (!free || !cat.sits || (bubble?.asks ?? false) || !water.rests || !food.rests) return;
     if (hungry && food.full > 0.1) {
       say('Tới bữa $name rồi! Trong bát còn hạt, tôi ăn nhé.', secs: 2);
@@ -317,7 +376,12 @@ class CatLife {
     () => layout.foodHome + const Offset(6, -30) * layout.scale,
     pi / 2 - 0.15,
     Act.ask,
-    () => _ask('Tôi đói… $_howToFeed cho tôi ăn $meal với!'),
+    () => _ask(
+      thirsty
+          ? 'Tôi vừa đói vừa khát… $_howToFeed cho tôi ăn $meal trước nhé!'
+          : 'Tôi đói… $_howToFeed cho tôi ăn $meal với!',
+      Dish.food,
+    ),
   );
 
   String get _howToFeed => cupboard ? 'Kéo bát vào tủ' : 'Mở tủ dưới vòi nước';
@@ -333,7 +397,10 @@ class CatLife {
       ),
       pi / 2 - 0.12,
       Act.ask,
-      () => _ask('Hết nước mất rồi… Kéo bát tới vòi giúp tôi, rồi bạn cũng uống một ly nhé!'),
+      () => _ask(
+        'Hết nước mất rồi… Kéo bát tới vòi giúp tôi, rồi bạn cũng uống một ly nhé!',
+        Dish.water,
+      ),
       close: true,
     );
   }
@@ -392,7 +459,7 @@ class CatLife {
     onStir?.call();
     if (!cupboard || isBusy || food.full > 0.1) return;
     if (hungry && cat.arrived && cat.act == Act.ask) {
-      return _ask('Thấy túi hạt rồi! Kéo bát vào tủ cho tôi nhé.');
+      return _ask('Thấy túi hạt rồi! Kéo bát vào tủ cho tôi nhé.', Dish.food);
     }
     _hint('Túi hạt ở trong này. Kéo bát vào là có hạt!');
   }
@@ -603,14 +670,16 @@ class CatLife {
     if (bubble case final said? when (said._left -= dt) <= 0) bubble = null;
     hearts = max(0, hearts - dt);
     wobble = max(0, wobble - dt * 1.4);
+    if (_hasWord) bubble = Bubble(_word!.text, double.infinity, word: _word);
     double toward(double from, bool on, double pace) {
       final to = on ? 1.0 : 0.0;
       return calm ? to : from + (to - from) * min(1, dt * pace);
     }
 
-    final asks = bubble?.asks ?? false;
-    tapCall = toward(tapCall, water.held || asks && thirsty && water.full < 0.05, 8);
-    bagCall = toward(bagCall, food.held || asks && hungry && food.full < 0.1, 8);
+    // Only for the bowl it asks for: where something moves, the user looks.
+    final about = bubble?.about;
+    tapCall = toward(tapCall, water.held || about == Dish.water && water.full < 0.05, 8);
+    bagCall = toward(bagCall, food.held || about == Dish.food && food.full < 0.1, 8);
     door = toward(door, cupboard, 9);
     fruit = toward(fruit, unread > 0, 9);
 

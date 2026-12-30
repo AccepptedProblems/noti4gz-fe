@@ -7,7 +7,7 @@ import 'rig.dart';
 import 'things.dart';
 
 /// The second shade of the paper: walls and rugs step back behind the rest.
-const shade = Color(0xFFF1E6CC), grain = Color(0xFFE9DDC2), daylight = Color(0xFFFFFDF7);
+const shade = Color(0xFFF1E6CC), daylight = Color(0xFFFFFDF7);
 
 List<Offset> oval(Offset c, double a, double b, [int n = 40]) => [
   for (var i = 0; i < n; i++) c + Offset(cos(i * 2 * pi / n) * a, sin(i * 2 * pi / n) * b),
@@ -27,24 +27,11 @@ List<Offset> _box(double l, double t, double r, double b) => [
   Offset(l, b),
 ];
 
-/// Wall, skirting board and floorboards, in screen units.
+/// Wall, skirting board and bare floor, in screen units.
 void paintShell(Canvas canvas, Size size, double wall, double s) {
   final pen = Pen(canvas, width: 1.9);
   pen.flat(_box(0, 0, size.width, size.height), paper);
   pen.flat(_box(0, 0, size.width, wall), shade);
-  var row = 0;
-  for (var y = wall + 34 * s; y < size.height + 20; y += 34 * s, row++) {
-    canvas.drawPath(
-      Path()..addPolygon([Offset(0, y), Offset(size.width, y)], false),
-      _brush(grain, 1.6),
-    );
-    for (var x = (row * 137 % 260) * s; x < size.width; x += 260 * s) {
-      canvas.drawPath(
-        Path()..addPolygon([Offset(x, y - 34 * s), Offset(x, y)], false),
-        _brush(grain, 1.6),
-      );
-    }
-  }
   pen.flat(_box(0, wall - 10 * s, size.width, wall), paper);
   pen.line(
     [Offset(-4, wall - 10 * s), Offset(size.width + 4, wall - 10 * s)],

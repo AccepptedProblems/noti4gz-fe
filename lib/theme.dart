@@ -66,6 +66,8 @@ ThemeData buildTheme() {
         borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
       ),
     ),
+    // In a wide window, the button to undo is still near what was touched.
+    snackBarTheme: const SnackBarThemeData(behavior: SnackBarBehavior.floating, width: 380),
     dividerTheme: const DividerThemeData(color: ink, space: 1, thickness: 1),
   );
 }

@@ -47,6 +47,17 @@
     For more details:
     * https://docs.flutter.dev/platform-integration/web/initialization
   -->
+  <script>
+    // Screen readers start from a button of Flutter's, whose label is in English.
+    // Not turned on for everyone: a click on something would then no longer be
+    // told from a request to do what it is for, and touching a bowl would fill it.
+    new MutationObserver((_, observer) => {
+      const button = document.querySelector('flt-semantics-placeholder');
+      if (!button) return;
+      button.setAttribute('aria-label', 'Bật hỗ trợ trình đọc màn hình');
+      observer.disconnect();
+    }).observe(document, { childList: true, subtree: true });
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

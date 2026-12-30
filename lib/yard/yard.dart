@@ -30,6 +30,7 @@ class Yard extends StatefulWidget {
     required this.onCorner,
     required this.onActivity,
     this.busy = false,
+    this.word,
     this.batterySaver = false,
     required this.newest,
     required this.unread,
@@ -51,6 +52,9 @@ class Yard extends StatefulWidget {
   /// Something in front of the room has the user's attention, so the cat asks for
   /// nothing.
   final bool busy;
+
+  /// What the cat has to tell from the app.
+  final Word? word;
 
   /// Draws the cat 30 times a second instead of as often as the screen can.
   final bool batterySaver;
@@ -109,7 +113,10 @@ class YardState extends State<Yard> with TickerProviderStateMixin {
   (Dish, Offset)? _bowl;
   bool _dragging = false;
 
-  bool _hint = false;
+  static const _hint = Word('Chạm vào tôi để chơi cùng nhé!');
+
+  /// The user has yet to find out that the cat plays.
+  bool _new = false;
   String? _focused;
   late YardLayout _layout;
   late double _time;
@@ -136,11 +143,13 @@ class YardState extends State<Yard> with TickerProviderStateMixin {
     final played = await platform.readValue(_playedKey).catchError((Object _) => 'unknown');
     if (!mounted) return;
     if (saved != null) life.restore(saved);
-    _hint = played == null;
-    if (_hint) life.say('Chạm vào tôi để chơi cùng nhé!', secs: double.infinity);
+    _new = played == null;
+    _tell();
     _check();
     _wake();
   }
+
+  void _tell() => life.tell(widget.word ?? (_new ? _hint : null));
 
   @override
   void didChangeDependencies() {
@@ -153,7 +162,7 @@ class YardState extends State<Yard> with TickerProviderStateMixin {
     _inFront = shown;
   }
 
-  bool _inFront = true;
+  bool _inFront = false;
 
   /// Takes the keys back from what was in front of the room.
   void _listen() => WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -164,6 +173,7 @@ class YardState extends State<Yard> with TickerProviderStateMixin {
   void didUpdateWidget(Yard oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.busy && !widget.busy) _listen();
+    _tell();
     final before = oldWidget.newest, now = widget.newest;
     if (before != null && now != null && now.id > before.id && !now.read) {
       _quiet = 0;
@@ -231,8 +241,9 @@ class YardState extends State<Yard> with TickerProviderStateMixin {
       _closed && cat.mode == CatMode.playing && cat.toy != null && !cat.eatsUnderToy;
 
   void _onCat() {
-    if (cat.mode == CatMode.playing && _hint) {
-      _hint = false;
+    if (cat.mode == CatMode.playing && _new) {
+      _new = false;
+      _tell();
       platform.writeValue(_playedKey, 'yes').ignore();
     }
     final shown = (
@@ -507,14 +518,16 @@ class YardState extends State<Yard> with TickerProviderStateMixin {
           alignment: Alignment(from.dx / area.width * 2, from.dy / area.height * 2),
           child: FocusScope(
             autofocus: true,
-            child: Sheet(
-              seed: 31,
-              width: 2.2,
-              child: Material(
-                color: paper,
-                child: Padding(
-                  padding: const EdgeInsets.all(6),
-                  child: RepaintBoundary(child: widget.notices(_close)),
+            child: InFront(
+              child: Sheet(
+                seed: 31,
+                width: 2.2,
+                child: Material(
+                  color: paper,
+                  child: Padding(
+                    padding: const EdgeInsets.all(6),
+                    child: RepaintBoundary(child: widget.notices(_close)),
+                  ),
                 ),
               ),
             ),
@@ -584,7 +597,11 @@ class YardState extends State<Yard> with TickerProviderStateMixin {
         child: FocusableActionDetector(
           mouseCursor: _toyIsCursor ? SystemMouseCursors.none : cursor,
           onShowFocusHighlight: (on) => setState(() => _focused = on ? id : null),
-          actions: {ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) => onTap())},
+          actions: {
+            ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) => onTap()),
+            // What Enter means in a browser.
+            ButtonActivateIntent: CallbackAction<ButtonActivateIntent>(onInvoke: (_) => onTap()),
+          },
           child: DecoratedBox(
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(8),

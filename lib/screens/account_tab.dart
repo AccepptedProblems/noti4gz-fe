@@ -13,7 +13,7 @@ class AccountTab extends StatelessWidget {
   Widget build(BuildContext context) {
     final member = state.me?.member;
     if (member == null) return const SizedBox.shrink();
-    final alerts = platform.alertSupport();
+    final alerts = state.alertSupport();
 
     return ListView(
       children: [
@@ -24,18 +24,23 @@ class AccountTab extends StatelessWidget {
           subtitle: Text('Thành viên của ${state.me!.guildName}'),
         ),
         const Divider(),
-        if (alerts != platform.AlertSupport.unsupported)
+        if (alerts == platform.AlertSupport.denied)
+          // Only the switch is off: a disabled tile would fade how to fix it.
+          const ListTile(
+            title: Text('Thông báo của trình duyệt'),
+            subtitle: Text('Trình duyệt đang chặn. Hãy cho phép trong cài đặt của trang.'),
+            trailing: Switch(value: false, onChanged: null),
+          )
+        else if (alerts != platform.AlertSupport.unsupported)
           SwitchListTile(
             title: const Text('Thông báo của trình duyệt'),
             subtitle: Text(
-              alerts == platform.AlertSupport.denied
-                  ? 'Trình duyệt đang chặn. Hãy cho phép trong cài đặt của trang.'
-                  : state.alertsOn && !state.pushOn
+              state.alertsOn && !state.pushOn
                   ? 'Hiện khi bạn đang ở cửa sổ khác. Cần giữ app mở.'
                   : 'Hiện cả khi đã đóng app. Cần giữ trình duyệt chạy.',
             ),
             value: state.alertsOn,
-            onChanged: alerts == platform.AlertSupport.denied ? null : state.setAlerts,
+            onChanged: state.setAlerts,
           ),
         SwitchListTile(
           title: const Text('Tiết kiệm pin'),

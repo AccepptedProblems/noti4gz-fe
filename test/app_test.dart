@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,6 +14,7 @@ import 'package:w4gz_noti/api.dart';
 import 'package:w4gz_noti/app_state.dart';
 import 'package:w4gz_noti/main.dart';
 import 'package:w4gz_noti/models.dart';
+import 'package:w4gz_noti/platform/alerts.dart';
 import 'package:w4gz_noti/screens/notices.dart';
 import 'package:w4gz_noti/screens/photo_composer.dart';
 import 'package:w4gz_noti/yard/cat.dart';
@@ -75,7 +77,7 @@ class FakeBackend {
   List<Uint8List> picked = [pixel];
   bool isMember = true;
   int meStatus = 200;
-  String? categoryMode;
+  String? categoryMode = 'all';
   final notifications = <Map<String, dynamic>>[];
   final calls = <String>[];
   final sockets = <FakeSocket>[];
@@ -90,7 +92,10 @@ class FakeBackend {
       return sockets.last;
     },
     pickPhotos: () async => picked,
+    alertSupport: () => alerts,
   );
+
+  AlertSupport alerts = AlertSupport.unsupported;
 
   Map<String, dynamic> noti(int id, {String content = 'Xin chào', bool mentioned = false}) => {
     'id': id,
@@ -191,6 +196,8 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  Iterable<String> deleted() => backend.calls.where((c) => c.startsWith('DELETE'));
+
   /// Lets time pass frame by frame.
   Future<void> play(WidgetTester tester, int milliseconds) async {
     for (var t = 0; t < milliseconds; t += 16) {
@@ -237,6 +244,9 @@ void main() {
       'unread': 2,
     });
     await tester.pumpAndSettle();
+    expect(find.textContaining('Tin mới'), findsNothing);
+    await tester.tap(find.text('1 tin mới'));
+    await tester.pumpAndSettle();
     expect(find.textContaining('Tin mới'), findsOneWidget);
     expect(find.textContaining('Nhắc bạn', findRichText: true), findsOneWidget);
     expect(find.text('2'), findsOneWidget);
@@ -269,6 +279,7 @@ void main() {
   });
 
   testWidgets('choosing a mode saves it; choosing it again changes nothing', (tester) async {
+    backend.categoryMode = null;
     await open(tester);
     await openNotices(tester);
     await tester.ensureVisible(find.text('Chọn kênh'));
@@ -361,6 +372,168 @@ void main() {
     await tester.tap(find.byTooltip('Xóa thông báo'));
     await tester.pumpAndSettle();
     expect(backend.state.notifications, isEmpty);
+    expect(deleted(), isEmpty, reason: 'may still be put back');
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
+    expect(deleted(), ['DELETE /api/notifications/1']);
+  });
+
+  testWidgets('a removed notice can be put back where it was', (tester) async {
+    backend.notifications.addAll([backend.noti(3), backend.noti(2), backend.noti(1)]);
+    await open(tester);
+    await openNotices(tester);
+    for (final first in [true, false]) {
+      final remove = find.byTooltip('Xóa thông báo');
+      await tester.tap(first ? remove.first : remove.at(1));
+      await tester.pumpAndSettle();
+      // The backend still has it and counts it.
+      await backend.state.refresh();
+      await tester.pumpAndSettle();
+      expect((backend.state.notifications!.length, backend.state.unread), (2, 2));
+      await tester.tap(find.text('Hoàn tác'));
+      await tester.pumpAndSettle();
+      expect(backend.state.notifications!.map((n) => n.id), [3, 2, 1]);
+      expect(backend.state.unread, 3);
+      expect(find.textContaining('tin mới'), findsNothing, reason: 'it is not news');
+    }
+    await tester.pump(const Duration(seconds: 6));
+    expect(deleted(), isEmpty);
+
+    // The next one takes the place of the offer to undo, not of the deletion.
+    await tester.tap(find.byTooltip('Xóa thông báo').first);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.byTooltip('Xóa thông báo').first);
+    await tester.pumpAndSettle();
+    expect(deleted(), ['DELETE /api/notifications/3']);
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
+    expect(deleted(), hasLength(2));
+    expect(backend.state.notifications!.single.id, 1);
+  });
+
+  testWidgets('news waits while the notices are read, so nothing moves', (tester) async {
+    backend.notifications.addAll([for (var i = 20; i > 0; i--) backend.noti(i)]);
+    await open(tester);
+    await openNotices(tester);
+    await tester.drag(find.byType(ListView), const Offset(0, -300));
+    await tester.pumpAndSettle();
+    final row = find.byKey(const ValueKey(16)).first;
+    final before = tester.getTopLeft(row);
+    for (final (id, unread) in [(21, 21), (22, 22)]) {
+      backend.sockets.single.emit({
+        'type': 'notification',
+        'notification': backend.noti(id),
+        'unread': unread,
+      });
+    }
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(row), before);
+
+    await tester.tap(find.text('Đọc hết'));
+    await tester.pumpAndSettle();
+    expect(backend.calls.last, 'POST /api/notifications/read {"upToId":20}');
+    expect(backend.state.unread, 2, reason: 'these have not been seen');
+    expect(find.text('Đọc hết'), findsNothing);
+
+    await tester.tap(find.text('2 tin mới'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey(22)), findsWidgets);
+    expect(find.textContaining('tin mới'), findsNothing);
+    expect(find.text('Đọc hết'), findsOneWidget);
+  });
+
+  testWidgets('the cat tells whoever follows nothing to choose channels', (tester) async {
+    backend.categoryMode = null;
+    await open(tester);
+    final words = find.textContaining('chưa chọn kênh');
+    expect(words, findsOneWidget);
+    await tester.tap(find.text('Chọn kênh'));
+    await tester.pumpAndSettle();
+    expect(find.text('tán-gẫu'), findsOneWidget);
+    await tester.tap(find.byType(BackButton));
+    await play(tester, 3000);
+    expect(words, findsOneWidget, reason: 'nothing chosen yet');
+
+    await tester.tap(find.text('Để sau'));
+    await play(tester, 4000);
+    expect(words, findsNothing);
+
+    backend.categoryMode = 'all';
+    await backend.state.loadSources();
+    await play(tester, 1000);
+    expect(find.text('Chạm vào tôi để chơi cùng nhé!'), findsOneWidget);
+  });
+
+  testWidgets('the cat offers alerts once something is followed, and only once', (tester) async {
+    final words = find.textContaining('tôi gọi bạn nhé');
+    for (final answer in ['Để sau', 'Gọi tôi nhé']) {
+      FlutterSecureStorage.setMockInitialValues({'session': 'token'});
+      backend = FakeBackend()..alerts = AlertSupport.notAsked;
+      await tester.pumpWidget(const SizedBox());
+      await open(tester);
+      expect(words, findsOneWidget);
+      await tester.tap(find.text(answer));
+      await play(tester, 4000);
+      expect(words, findsNothing, reason: answer);
+
+      backend = FakeBackend()..alerts = AlertSupport.notAsked;
+      await tester.pumpWidget(const SizedBox());
+      await open(tester);
+      expect(words, findsNothing, reason: 'after a restart');
+    }
+  });
+
+  testWidgets('the cat tells when the connection has been lost for a while', (tester) async {
+    await open(tester);
+    final words = find.textContaining('Mất kết nối');
+    await backend.sockets.last.incoming.close();
+    await play(tester, 3000);
+    expect(words, findsNothing, reason: 'it may be back at once');
+    await tester.pump(const Duration(seconds: 8));
+    await play(tester, 500);
+    expect(words, findsOneWidget);
+    backend.sockets.last.emit({'type': 'ready'});
+    await play(tester, 500);
+    expect(words, findsNothing);
+  });
+
+  testWidgets('the title of the window counts what is unread', (tester) async {
+    String title() => tester.widgetList<Title>(find.byType(Title)).last.title;
+    await open(tester);
+    expect(title(), 'w4gz-noti');
+    for (final (unread, words) in [(3, '(3) w4gz-noti'), (120, '(99+) w4gz-noti')]) {
+      backend.sockets.single.emit({
+        'type': 'notification',
+        'notification': backend.noti(unread),
+        'unread': unread,
+      });
+      await tester.pumpAndSettle();
+      expect(title(), words);
+    }
+  });
+
+  testWidgets('how to unblock alerts can be read', (tester) async {
+    backend.alerts = AlertSupport.denied;
+    await open(tester);
+    await tester.tap(find.byTooltip('Cài đặt'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Tài khoản'));
+    await tester.pumpAndSettle();
+    final words = tester.renderObject<RenderParagraph>(find.textContaining('đang chặn'));
+    expect(words.text.style!.color!.a, 1);
+  });
+
+  testWidgets('Esc leaves the settings after a touch beside the search field', (tester) async {
+    await open(tester);
+    await tester.tap(find.byTooltip('Cài đặt'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(TextField), kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(200, 26), kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('Tài khoản'), findsNothing);
   });
 
   testWidgets('touching beside the notices closes them', (tester) async {
@@ -683,20 +856,45 @@ void main() {
     expect(find.textContaining('Chưa gửi được'), findsOneWidget);
   });
 
-  testWidgets('touching beside the photo window closes it only while empty', (tester) async {
+  testWidgets('however the photo window is closed, what was entered is kept', (tester) async {
     await open(tester);
     final window = find.byType(PhotoComposer);
-    await tester.tapAt(tester.getCenter(props(Activity.cooking)));
+    Future<void> show(Activity activity) async {
+      await tester.tapAt(tester.getCenter(props(activity)));
+      await tester.pumpAndSettle();
+    }
+
+    await show(Activity.cooking);
+    await tester.tap(find.text('Chọn ảnh'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'Bún');
-    await tester.tapAt(const Offset(4, 4));
-    await tester.pumpAndSettle();
-    expect(window, findsOneWidget);
-    await tester.enterText(find.byType(TextField), '');
-    await tester.tapAt(const Offset(4, 4));
+    for (final close in [
+      () => tester.tapAt(const Offset(4, 4)),
+      () => tester.tap(find.byTooltip('Đóng')),
+      () async {
+        // A touch on the window itself takes the focus from the caption.
+        await tester.tap(find.text('Nấu ăn'), kind: PointerDeviceKind.mouse);
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      },
+    ]) {
+      await close();
+      await tester.pumpAndSettle();
+      expect(window, findsNothing);
+      expect(catOf(tester).isHome, isTrue);
+      await show(Activity.cooking);
+      expect(find.text('Bún'), findsOneWidget);
+      expect(find.byType(Image), findsOneWidget);
+    }
+
+    final send = find.widgetWithText(FilledButton, 'Gửi');
+    await tester.ensureVisible(send);
+    await tester.tap(send);
     await tester.pumpAndSettle();
     expect(window, findsNothing);
-    expect(catOf(tester).isHome, isTrue);
+    await show(Activity.cooking);
+    expect(find.text('Bún'), findsNothing);
+    expect(find.byType(Image), findsNothing);
   });
 
   testWidgets('Esc and back close the photo window, even after playing', (tester) async {

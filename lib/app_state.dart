@@ -16,7 +16,12 @@ import 'realtime.dart';
 enum Phase { loading, signedOut, unreachable, notMember, ready }
 
 class AppState extends ChangeNotifier {
-  AppState(this.api, {SocketConnector? connect, this.pickPhotos = photo.pickPhotos}) {
+  AppState(
+    this.api, {
+    SocketConnector? connect,
+    this.pickPhotos = photo.pickPhotos,
+    this.alertSupport = platform.alertSupport,
+  }) {
     _realtime = Realtime(
       url: api.socketUrl,
       onEvent: _onEvent,
@@ -29,18 +34,27 @@ class AppState extends ChangeNotifier {
   static const _tokenKey = 'session';
   static const _verifierKey = 'login_verifier';
   static const _alertsKey = 'alerts';
+  static const _alertsOfferedKey = 'alerts_offered';
   static const _batterySaverKey = 'battery_saver';
+
+  /// Most lost connections are back before anyone needs to know.
+  static const _offlineAfter = Duration(seconds: 10);
   static const _pageSize = 50;
 
   final Api api;
 
   /// Lets the user choose photos; empty when they change their mind.
   final Future<List<Uint8List>> Function() pickPhotos;
+  final platform.AlertSupport Function() alertSupport;
   late final Realtime _realtime;
 
   Phase phase = Phase.loading;
   Me? me;
   bool connected = false;
+
+  /// Has not been connected for a while, so news may be missing.
+  bool offline = false;
+  Timer? _offlineSoon;
   bool signingIn = false;
 
   /// A problem to show on the login screen.
@@ -51,6 +65,9 @@ class AppState extends ChangeNotifier {
 
   /// Came in live while a refresh was under way, which may have just missed them.
   final _arrived = <Noti>[];
+
+  /// Taken off the list, but still to be deleted: the user may want them back.
+  final _removed = <int, Noti>{};
   int unread = 0;
   bool hasMore = false;
   bool _loadingMore = false;
@@ -58,7 +75,19 @@ class AppState extends ChangeNotifier {
   List<Source>? sources;
   bool sourcesFailed = false;
 
+  /// Whether anything can bring news; null until known.
+  bool? get follows => sources?.any((s) => s.effective != Mode.mute);
+
   bool alertsOn = false;
+  bool _alertsOffered = true;
+
+  /// The user follows something and has never been asked about alerts, without
+  /// which nothing shows outside this window.
+  bool get offersAlerts =>
+      !_alertsOffered &&
+      !alertsOn &&
+      follows == true &&
+      alertSupport() == platform.AlertSupport.notAsked;
 
   /// Alerts then come from the backend through the browser, even with the app closed.
   bool pushOn = false;
@@ -75,6 +104,7 @@ class AppState extends ChangeNotifier {
         await platform.readValue(_alertsKey) == 'on' &&
         platform.alertSupport() == platform.AlertSupport.granted;
 
+    _alertsOffered = await platform.readValue(_alertsOfferedKey) != null;
     batterySaver = await platform.readValue(_batterySaverKey) == 'on';
 
     final callback = platform.takeLoginCallback();
@@ -142,6 +172,7 @@ class AppState extends ChangeNotifier {
     _setPhase(Phase.ready);
     // Notifications are loaded once this connects, so none slip in between.
     _realtime.start(token);
+    _watchConnection(false);
     unawaited(loadSources());
     unawaited(_syncPush());
   }
@@ -154,6 +185,8 @@ class AppState extends ChangeNotifier {
 
   Future<void> _forgetSession() async {
     _realtime.stop();
+    _watchConnection(true);
+    _removed.clear();
     api.token = null;
     me = null;
     notifications = null;
@@ -175,8 +208,22 @@ class AppState extends ChangeNotifier {
 
   // Realtime
 
+  void _watchConnection(bool connected) {
+    if (connected) {
+      _offlineSoon?.cancel();
+      _offlineSoon = null;
+      offline = false;
+    } else {
+      _offlineSoon ??= Timer(_offlineAfter, () {
+        offline = true;
+        notifyListeners();
+      });
+    }
+  }
+
   void _onConnected(bool value) {
     connected = value;
+    _watchConnection(value);
     notifyListeners();
     // Also catches up on whatever arrived while disconnected.
     if (value) unawaited(refresh());
@@ -184,6 +231,8 @@ class AppState extends ChangeNotifier {
 
   void _onRefused(int code) {
     if (code == Realtime.notMember) {
+      _watchConnection(true);
+      _removed.clear();
       notifications = null;
       sources = null;
       _setPhase(Phase.notMember);
@@ -215,15 +264,22 @@ class AppState extends ChangeNotifier {
         _replace((n) => n.id == id || n.id <= upToId ? n.asRead() : n);
       case 'removed':
         final ids = Set<int>.from(event['ids']);
+        _removed.removeWhere((id, _) => ids.contains(id));
         notifications = notifications?.where((n) => !ids.contains(n.id)).toList();
       default:
         return;
     }
-    unread = event['unread'];
+    unread = _without(event['unread']);
     notifyListeners();
   }
 
   // Notifications
+
+  /// How many are left of the [unread] that the backend counts, which does not
+  /// know about those to be deleted.
+  int _without(int unread) => max(0, unread - _removed.values.where((n) => !n.read).length);
+
+  bool _stays(Noti noti) => !_removed.containsKey(noti.id);
 
   Future<void> refresh() async {
     _arrived.clear();
@@ -231,8 +287,8 @@ class AppState extends ChangeNotifier {
       final page = await api.notifications(limit: _pageSize);
       final known = {for (final n in page.items) n.id};
       final missed = _arrived.where((n) => !known.contains(n.id)).toList().reversed;
-      notifications = [...missed, ...page.items];
-      unread = page.unread + missed.length;
+      notifications = [...missed, ...page.items].where(_stays).toList();
+      unread = _without(page.unread + missed.length);
       hasMore = page.items.length == _pageSize;
       notifyListeners();
     } catch (e) {
@@ -247,7 +303,10 @@ class AppState extends ChangeNotifier {
     try {
       final page = await api.notifications(before: current.last.id, limit: _pageSize);
       final known = {for (final n in notifications ?? const <Noti>[]) n.id};
-      notifications = [...?notifications, ...page.items.where((n) => !known.contains(n.id))];
+      notifications = [
+        ...?notifications,
+        ...page.items.where((n) => _stays(n) && !known.contains(n.id)),
+      ];
       hasMore = page.items.length == _pageSize;
       notifyListeners();
     } catch (e) {
@@ -267,23 +326,42 @@ class AppState extends ChangeNotifier {
     await launchUrl(Uri.parse(noti.url), mode: LaunchMode.externalApplication);
   }
 
-  Future<void> markAllRead() async {
-    final newest = notifications?.firstOrNull;
-    if (newest == null) return;
-    _replace((n) => n.asRead());
-    unread = 0;
+  /// All up to [newest]: what came after it has not been seen.
+  Future<void> markReadUpTo(Noti newest) async {
+    _replace((n) => n.id <= newest.id ? n.asRead() : n);
+    unread = notifications?.where((n) => !n.read).length ?? 0;
     notifyListeners();
     await api.markReadUpTo(newest.id).catchError(_checkAccess);
   }
 
-  Future<void> remove(Noti noti) async {
+  /// Takes [noti] off the list, until [putBack] or [delete].
+  void remove(Noti noti) {
+    if (!(notifications?.any((n) => n.id == noti.id) ?? false)) return;
     notifications = notifications?.where((n) => n.id != noti.id).toList();
+    _removed[noti.id] = noti;
     if (!noti.read) unread = max(0, unread - 1);
     notifyListeners();
-    await api.deleteNotification(noti.id).catchError(_checkAccess);
   }
 
-  void _replace(Noti Function(Noti) change) => notifications = notifications?.map(change).toList();
+  void putBack(Noti removed) {
+    final noti = _removed.remove(removed.id);
+    if (noti == null) return;
+    notifications = [...?notifications, noti]..sort((a, b) => b.id.compareTo(a.id));
+    if (!noti.read) unread++;
+    notifyListeners();
+  }
+
+  /// Deletes what was taken off the list, unless it has been put back.
+  Future<void> delete(Noti removed) async {
+    if (!_removed.containsKey(removed.id)) return;
+    await api.deleteNotification(removed.id).catchError(_checkAccess);
+    _removed.remove(removed.id);
+  }
+
+  void _replace(Noti Function(Noti) change) {
+    notifications = notifications?.map(change).toList();
+    _removed.updateAll((_, noti) => change(noti));
+  }
 
   // Sources
 
@@ -343,6 +421,15 @@ class AppState extends ChangeNotifier {
 
   // System alerts
 
+  /// Asks only once, whatever the answer.
+  Future<void> answerOffer({required bool yes}) async {
+    _alertsOffered = true;
+    notifyListeners();
+    // First, as browsers only ask right after a touch.
+    if (yes) await setAlerts(true);
+    await platform.writeValue(_alertsOfferedKey, 'yes');
+  }
+
   Future<void> setAlerts(bool on) async {
     alertsOn = on && await platform.requestAlerts() == platform.AlertSupport.granted;
     await platform.writeValue(_alertsKey, alertsOn ? 'on' : null);
@@ -389,6 +476,7 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _realtime.stop();
+    _offlineSoon?.cancel();
     super.dispose();
   }
 }

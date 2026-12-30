@@ -8,24 +8,98 @@ import 'avatar.dart';
 
 /// What is in the window that the apple in the room opens. The window itself is
 /// the only frame: notices are set apart by room and a thin line.
-class Notices extends StatelessWidget {
+class Notices extends StatefulWidget {
   const Notices(this.state, {super.key, required this.onChooseSources, required this.onClose});
 
   final AppState state;
   final VoidCallback onChooseSources, onClose;
 
   @override
-  Widget build(BuildContext context) => Column(
-    children: [
-      _Header(state, onClose),
-      Expanded(child: ClipRect(child: _list(context))),
-    ],
-  );
+  State<Notices> createState() => _NoticesState();
+}
 
-  Widget _list(BuildContext context) {
-    final items = state.notifications;
+class _NoticesState extends State<Notices> {
+  final _scroll = ScrollController();
+
+  /// The newest notice in the list. What comes later waits for a touch, so that
+  /// nothing moves under the reader's eyes or finger.
+  int? _newest;
+
+  AppState get state => widget.state;
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _showNew() {
+    setState(() => _newest = null);
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+  }
+
+  void _remove(Noti noti) {
+    final state = this.state;
+    state.remove(noti);
+    final messenger = ScaffoldMessenger.of(context)..removeCurrentSnackBar();
+    final said = messenger.showSnackBar(
+      SnackBar(
+        content: const Text('Đã xóa thông báo'),
+        duration: const Duration(seconds: 5),
+        persist: false,
+        action: SnackBarAction(label: 'Hoàn tác', onPressed: () => state.putBack(noti)),
+      ),
+    );
+    said.closed.then((_) => state.delete(noti));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final all = state.notifications;
+    var shown = [...?all?.where((n) => n.id <= (_newest ?? n.id))];
+    if (shown.isEmpty) {
+      shown = [...?all];
+      _newest = null;
+    }
+    _newest ??= shown.firstOrNull?.id;
+    final waiting = [...?all?.where((n) => n.id > _newest!)];
+    return Column(
+      children: [
+        _Header(
+          state,
+          onReadAll: shown.isNotEmpty && state.unread > waiting.where((n) => !n.read).length
+              ? () => state.markReadUpTo(shown.first)
+              : null,
+          onClose: widget.onClose,
+        ),
+        Expanded(
+          child: ClipRect(
+            child: Stack(
+              children: [
+                Positioned.fill(child: _list(all == null ? null : shown)),
+                if (waiting.isNotEmpty)
+                  Align(
+                    alignment: Alignment.topCenter,
+                    child: Semantics(
+                      liveRegion: true,
+                      child: FilledButton.icon(
+                        onPressed: _showNew,
+                        icon: const Icon(Icons.arrow_upward, size: 16),
+                        label: Text('${waiting.length} tin mới'),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _list(List<Noti>? items) {
     if (items == null) return const Center(child: CircularProgressIndicator());
-    if (items.isEmpty) return _Empty(state, onChooseSources: onChooseSources);
+    if (items.isEmpty) return _Empty(state, onChooseSources: widget.onChooseSources);
 
     return NotificationListener<ScrollNotification>(
       onNotification: (scroll) {
@@ -33,8 +107,12 @@ class Notices extends StatelessWidget {
         return false;
       },
       child: RefreshIndicator(
-        onRefresh: state.refresh,
+        onRefresh: () async {
+          await state.refresh();
+          if (mounted) _showNew();
+        },
         child: ListView.builder(
+          controller: _scroll,
           padding: const EdgeInsets.fromLTRB(12, 0, 0, 8),
           physics: const AlwaysScrollableScrollPhysics(),
           itemCount: items.length,
@@ -48,7 +126,7 @@ class Notices extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 if (dayStarts(i)) _DayHeader(noti.createdAt, first: i == 0),
-                _Notice(noti, onOpen: () => state.open(noti), onRemove: () => state.remove(noti)),
+                _Notice(noti, onOpen: () => state.open(noti), onRemove: () => _remove(noti)),
                 if (ruled) _Rule(seed: noti.id * 13),
               ],
             );
@@ -60,9 +138,10 @@ class Notices extends StatelessWidget {
 }
 
 class _Header extends StatelessWidget {
-  const _Header(this.state, this.onClose);
+  const _Header(this.state, {required this.onReadAll, required this.onClose});
 
   final AppState state;
+  final VoidCallback? onReadAll;
   final VoidCallback onClose;
 
   @override
@@ -91,10 +170,10 @@ class _Header extends StatelessWidget {
                         ),
                       ),
                     )
-                  else if (unread > 0)
+                  else if (onReadAll != null)
                     Flexible(
                       child: TextButton(
-                        onPressed: state.markAllRead,
+                        onPressed: onReadAll,
                         child: const Text('Đọc hết', maxLines: 1, overflow: TextOverflow.ellipsis),
                       ),
                     ),
@@ -371,7 +450,7 @@ class _Empty extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final following = state.sources?.any((s) => s.effective != Mode.mute) ?? false;
+    final following = state.follows ?? false;
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),

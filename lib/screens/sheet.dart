@@ -1,6 +1,20 @@
+import 'dart:ui' show SemanticsHitTestBehavior;
+
 import 'package:flutter/widgets.dart';
 
 import '../yard/ink.dart';
+
+/// Something in front of the rest. While a screen reader is on, a click between
+/// its controls would otherwise reach what is behind it.
+class InFront extends StatelessWidget {
+  const InFront({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) =>
+      Semantics(container: true, hitTestBehavior: SemanticsHitTestBehavior.opaque, child: child);
+}
 
 /// A sheet of paper with a hand-drawn edge. The same [seed] keeps the same edge.
 class Sheet extends StatelessWidget {
